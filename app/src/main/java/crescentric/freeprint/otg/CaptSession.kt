@@ -18,12 +18,12 @@ class CaptSession(fd: Int) : AutoCloseable {
 
     private var jobId: Int = -1
 
-    // Keep the last raw CHECK_STATUS response details so a malformed/short reply
+    // Keep the last raw CHECK_XSTATUS response details so a malformed/short reply
     // can be diagnosed on the phone without guessing at the printer protocol.
     private var lastStatusDiagnostic: String = "No status request has been made."
 
     private fun readStatus(): CaptProtocol.Status? {
-        val reply = sendReceive(CaptProtocol.CHECK_STATUS)
+        val reply = sendReceive(CaptProtocol.CHECK_XSTATUS)
         val parsed = CaptProtocol.parseStatus(reply)
         lastStatusDiagnostic = when {
             reply == null -> "No CAPT status reply; USB/native error: ${error.ifBlank { "no detail from USB layer" }}"
@@ -32,8 +32,8 @@ class CaptSession(fd: Int) : AutoCloseable {
                 "Unexpected reply command 0x${CaptProtocol.u16(reply, 0).toString(16).padStart(4, '0')}; " +
                     "length=${reply.size}; raw=${reply.toHex(48)}"
             reply.size < 44 ->
-                "Short CHECK_STATUS reply: ${reply.size} bytes, expected at least 44; raw=${reply.toHex(48)}"
-            parsed == null -> "CHECK_STATUS could not be decoded; length=${reply.size}; raw=${reply.toHex(48)}"
+                "Short CHECK_XSTATUS reply: ${reply.size} bytes, expected at least 44; raw=${reply.toHex(48)}"
+            parsed == null -> "CHECK_XSTATUS could not be decoded; length=${reply.size}; raw=${reply.toHex(48)}"
             else -> ""
         }
         return parsed
@@ -54,7 +54,7 @@ class CaptSession(fd: Int) : AutoCloseable {
         if (!isOpen) return error
         if (sendReceive(CaptProtocol.IDENT) == null) return "CAPT_IDENT failed: $error"
         Thread.sleep(1000)
-        if (sendReceive(CaptProtocol.CHECK_STATUS) == null) return "Could not read printer status: $error"
+        if (sendReceive(CaptProtocol.CHECK_XSTATUS) == null) return "Could not read printer status: $error"
         if (sendReceive(CaptProtocol.START_0) == null) return "CAPT_START_0 failed: $error"
         val begin = sendReceive(CaptProtocol.JOB_BEGIN, CaptProtocol.jobBeginPayload())
             ?: return "CAPT_JOB_BEGIN failed: $error"
