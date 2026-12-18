@@ -139,11 +139,9 @@ public:
     bool isOpen() const { return handle_ != nullptr && claimed_; }
     const std::string &error() const { return error_; }
 
-    std::vector<uint8_t> request(uint16_t command, const std::vector<uint8_t> &payload) {
-        std::vector<uint8_t> result;
-        if (!isOpen()) { fail("CAPT USB session is not open."); return result; }
-        if (payload.size() > 0xfffb) { fail("CAPT command payload is too large."); return result; }
-
+    bool sendCommand(uint16_t command, const std::vector<uint8_t> &payload) {
+        if (!isOpen()) return fail("CAPT USB session is not open.");
+        if (payload.size() > 0xfffb) return fail("CAPT command payload is too large.");
         std::vector<uint8_t> packet(4 + payload.size());
         packet[0] = static_cast<uint8_t>(command & 0xff);
         packet[1] = static_cast<uint8_t>((command >> 8) & 0xff);
@@ -151,35 +149,54 @@ public:
         packet[2] = static_cast<uint8_t>(total & 0xff);
         packet[3] = static_cast<uint8_t>((total >> 8) & 0xff);
         if (!payload.empty()) std::memcpy(packet.data() + 4, payload.data(), payload.size());
+        return transferAll(handle_, endpoints_.out, packet.data(), packet.size(), false, error_);
+    }
 
-        if (!transferAll(handle_, endpoints_.out, packet.data(), packet.size(), false, error_))
-            return result;
-
+    std::vector<uint8_t> receiveReply(uint16_t command) {
+        std::vector<uint8_t> result;
         uint8_t header[6]{};
-        if (!transferAll(handle_, endpoints_.in, header, sizeof(header), true, error_))
-            return result;
+        if (!transferAll(handle_, endpoints_.in, header, sizeof(header), true, error_)) return result;
         if (le16(header) != command) {
-            char msg[120];
-            std::snprintf(msg, sizeof(msg), "Unexpected CAPT reply command: got 0x%04x, expected 0x%04x.",
+            char msg[128];
+            std::snprintf(msg, sizeof(msg), "Unexpected CAPT reply command 0x%04x; expected 0x%04x.",
                           le16(header), command);
             fail(msg);
             return result;
         }
-
-        size_t totalReply = le16(header + 2);
-        if (totalReply < 6 || totalReply > kMaxCaptReply) {
-            fail("Invalid CAPT reply length.");
-            return result;
-        }
         result.assign(header, header + sizeof(header));
-        if (totalReply > sizeof(header)) {
-            const size_t remaining = totalReply - sizeof(header);
-            const size_t oldSize = result.size();
-            result.resize(totalReply);
-            if (!transferAll(handle_, endpoints_.in, result.data() + oldSize, remaining, true, error_))
-                result.clear();
+
+        // CAPT uses a little-endian byte count; some firmware replies encode it as four BCD digits.
+        auto bcdLength = [](const uint8_t *p) -> size_t {
+            for (int i = 0; i < 2; ++i)
+                for (int shift : {4, 0})
+                    if (((p[i] >> shift) & 0x0f) > 9) return 0;
+            return (((p[1] >> 4) & 0x0f) * 1000) + ((p[1] & 0x0f) * 100) +
+                   (((p[0] >> 4) & 0x0f) * 10) + (p[0] & 0x0f);
+        };
+        for (;;) {
+            const size_t declared = le16(header + 2);
+            const size_t bcd = bcdLength(header + 2);
+            if (declared == result.size() || bcd == result.size()) break;
+            if (declared > result.size() && result.size() % 64 == 6) {
+                if (declared > kMaxCaptReply) {
+                    fail("CAPT reply exceeds the maximum supported size.");
+                    return {};
+                }
+                const size_t oldSize = result.size();
+                result.resize(declared);
+                if (!transferAll(handle_, endpoints_.in, result.data() + oldSize,
+                                 declared - oldSize, true, error_)) return {};
+                continue;
+            }
+            fail("Invalid CAPT reply length or truncated 64-byte response block.");
+            return {};
         }
         return result;
+    }
+
+    std::vector<uint8_t> sendReceive(uint16_t command, const std::vector<uint8_t> &payload) {
+        if (!sendCommand(command, payload)) return {};
+        return receiveReply(command);
     }
 
 private:
@@ -220,10 +237,41 @@ Java_crescentric_freeprint_otg_CaptSession_nativeError(JNIEnv *env, jobject, jlo
     return env->NewStringUTF(session(handle)->error().c_str());
 }
 
+extern "C" JNIEXPORT jboolean JNICALL
+Java_crescentric_freeprint_otg_CaptSession_nativeSend(JNIEnv *env, jobject, jlong handle,
+                                                       jint command, jbyteArray payload) {
+    if (!handle || command < 0 || command > 0xffff) return JNI_FALSE;
+    std::vector<uint8_t> bytes;
+    if (payload) {
+        const jsize n = env->GetArrayLength(payload);
+        bytes.resize(static_cast<size_t>(n));
+        if (n) env->GetByteArrayRegion(payload, 0, n, reinterpret_cast<jbyte *>(bytes.data()));
+    }
+    return session(handle)->sendCommand(static_cast<uint16_t>(command), bytes) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_crescentric_freeprint_otg_CaptSession_nativeSendReceive(JNIEnv *env, jobject, jlong handle,
+                                                              jint command, jbyteArray payload) {
+    if (!handle || command < 0 || command > 0xffff) return nullptr;
+    std::vector<uint8_t> bytes;
+    if (payload) {
+        const jsize n = env->GetArrayLength(payload);
+        bytes.resize(static_cast<size_t>(n));
+        if (n) env->GetByteArrayRegion(payload, 0, n, reinterpret_cast<jbyte *>(bytes.data()));
+    }
+    const auto reply = session(handle)->sendReceive(static_cast<uint16_t>(command), bytes);
+    if (reply.empty()) return nullptr;
+    jbyteArray output = env->NewByteArray(static_cast<jsize>(reply.size()));
+    if (output) env->SetByteArrayRegion(output, 0, static_cast<jsize>(reply.size()),
+                                        reinterpret_cast<const jbyte *>(reply.data()));
+    return output;
+}
+
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_crescentric_freeprint_otg_CaptSession_nativeIdentify(JNIEnv *env, jobject, jlong handle) {
     if (!handle) return nullptr;
-    const auto reply = session(handle)->request(0xA1A1, {});
+    const auto reply = session(handle)->sendReceive(0xA1A1, {});
     if (reply.empty()) return nullptr;
     jbyteArray output = env->NewByteArray(static_cast<jsize>(reply.size()));
     if (output) env->SetByteArrayRegion(output, 0, static_cast<jsize>(reply.size()),
