@@ -1,5 +1,7 @@
 package crescentric.freeprint.otg
 
+import crescentric.freeprint.otg.print.Paper
+
 import java.util.Calendar
 
 /**
@@ -104,6 +106,51 @@ internal object CaptProtocol {
         out[31] = 1
         return out
     }
+
+    /**
+     * LBP6000 page parameter block. The width-in-bytes field follows the source driver's
+     * PageSize[0] value; the paper pixel dimensions follow its CUPS cupsWidth/cupsHeight fields.
+     * Only media codes explicitly handled by the reference driver are accepted.
+     */
+    fun pageParameters(paper: Paper): ByteArray? {
+        val mediaCode = when (paper) {
+            Paper.A4 -> 0x02
+            Paper.A5 -> 0x03
+            Paper.B5 -> 0x07
+            Paper.EXECUTIVE -> 0x0a
+            Paper.LEGAL -> 0x0c
+            Paper.LETTER -> 0x0d
+            else -> return null
+        }
+        val out = ByteArray(40)
+        out[2] = 0x30
+        out[3] = 0x2a
+        out[4] = mediaCode.toByte()
+        out[8] = 0 // ink_k << 2 (normal)
+        out[9] = 0x1c
+        out[10] = 0x1c
+        out[11] = 0x1c
+        out[12] = 1 // Plain media type from the reference PPD
+        out[13] = 0x11 // 600 dpi media adaptation
+        out[14] = 4
+        out[16] = 1
+        out[17] = 1
+        out[18] = 2 // automatic image refinement
+        out[19] = 0 // toner save off
+        put16(out, 22, 13) // PPD imageable-area margin, points
+        put16(out, 24, 13)
+        put16(out, 26, paper.widthPt) // reference driver's PageSize[0]
+        put16(out, 28, paper.heightPx)
+        put16(out, 30, paper.widthPx)
+        put16(out, 32, paper.heightPx)
+        out[36] = 1 // plain-paper fuser mode
+        return out
+    }
+
+    fun uploadInitPayload() = byteArrayOf(
+        0xee.toByte(), 0xdb.toByte(), 0xea.toByte(), 0xad.toByte(),
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    )
 
     /** Wraps nested CAPT subcommands inside the SET_PARMS command body. */
     fun multiCommand(vararg commands: Pair<Int, ByteArray>): ByteArray {
