@@ -16,6 +16,72 @@ class CaptSession(fd: Int) : AutoCloseable {
     /** CAPT_IDENT (0xA1A1), returning the raw framed response or null on transport/protocol error. */
     fun identify(): ByteArray? = sendReceive(CMD_IDENT)
 
+    private var jobId: Int = -1
+
+    /**
+     * Executes the documented LBP6000 job prologue: IDENT, START_0, JOB_BEGIN, GPIO init,
+     * LBP6000_SETUP_0 and initial JOB_SETUP. Must run on a worker thread.
+     */
+    fun beginJob(): String? {
+        if (!isOpen) return error
+        if (sendReceive(CaptProtocol.IDENT) == null) return "CAPT_IDENT failed: $error"
+        Thread.sleep(1000)
+        if (sendReceive(CaptProtocol.CHECK_STATUS) == null) return "Could not read printer status: $error"
+        if (sendReceive(CaptProtocol.START_0) == null) return "CAPT_START_0 failed: $error"
+        val begin = sendReceive(CaptProtocol.JOB_BEGIN, CaptProtocol.jobBeginPayload())
+            ?: return "CAPT_JOB_BEGIN failed: $error"
+        if (begin.size < 8) return "CAPT_JOB_BEGIN returned a short response."
+        jobId = CaptProtocol.u16(begin, 6)
+
+        if (sendReceive(CaptProtocol.GPIO, CaptProtocol.gpioInitPayload()) == null)
+            return "CAPT GPIO initialization failed: $error"
+        waitReady()?.let { return it }
+
+        if (sendReceive(CaptProtocol.LBP6000_SETUP_0, CaptProtocol.lbp6000SetupPayload()) == null)
+            return "Canon LBP6000 setup command failed: $error"
+        waitReady()?.let { return it }
+
+        if (sendReceive(CaptProtocol.JOB_SETUP, CaptProtocol.jobSetupPayload(1, jobId, 0)) == null)
+            return "Initial CAPT job setup failed: $error"
+        return waitReady()
+    }
+
+    /** Polls the CAPT status response until the printer is no longer busy, with a bounded wait. */
+    fun waitReady(timeoutSeconds: Int = 90): String? {
+        val deadline = System.nanoTime() + timeoutSeconds * 1_000_000_000L
+        while (System.nanoTime() < deadline) {
+            val status = CaptProtocol.parseStatus(sendReceive(CaptProtocol.CHECK_STATUS))
+                ?: return "Could not decode Canon CAPT printer status: $error"
+            if (status.noPaper) return "The Canon printer reports that paper is missing."
+            if (!status.busy) return null
+            Thread.sleep(1000)
+        }
+        return "Timed out waiting for the Canon printer to become ready."
+    }
+
+    /** Ends the CAPT job after all submitted pages have completed. */
+    fun endJob(): String? {
+        if (jobId < 0) return "No CAPT print job is active."
+        val deadline = System.nanoTime() + 180_000_000_000L
+        var completed = -1
+        while (System.nanoTime() < deadline) {
+            val status = CaptProtocol.parseStatus(sendReceive(CaptProtocol.CHECK_STATUS))
+                ?: return "Could not read final Canon printer status: $error"
+            if (status.pageCompleted == status.pageDecoding) {
+                completed = status.pageCompleted
+                break
+            }
+            Thread.sleep(1000)
+        }
+        if (completed < 0) return "Timed out waiting for the printer to finish the job."
+        if (sendReceive(CaptProtocol.JOB_SETUP, CaptProtocol.jobSetupPayload(4, jobId, completed)) == null)
+            return "Could not send final CAPT job notification: $error"
+        val jobBytes = byteArrayOf(jobId.toByte(), (jobId ushr 8).toByte())
+        if (sendReceive(CaptProtocol.JOB_END, jobBytes) == null) return "CAPT_JOB_END failed: $error"
+        jobId = -1
+        return null
+    }
+
     /** Sends a command which has no immediate reply, e.g. CAPT_PRINT_DATA. */
     fun send(command: Int, payload: ByteArray = byteArrayOf()): Boolean =
         isOpen && nativeSend(handle, command, payload)
