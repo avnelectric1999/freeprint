@@ -55,9 +55,9 @@ internal object CaptProtocol {
         val printing get() = (flags1 and (1 shl 2) != 0) || (flags1 and (1 shl 7) != 0)
     }
 
-    /** CAPT response contains a 4-byte command/length header followed by command-specific data. */
+    /** CAPT CHECK_XSTATUS response contains a 4-byte command/length header followed by extended status data. */
     fun parseStatus(reply: ByteArray?): Status? {
-        if (reply == null || reply.size < 44 || u16(reply, 0) != CHECK_STATUS) return null
+        if (reply == null || reply.size < 44 || u16(reply, 0) != CHECK_XSTATUS) return null
         fun word(payloadOffset: Int) = u16(reply, REPLY_HEADER_SIZE + payloadOffset)
         return Status(
             flags0 = word(0),
