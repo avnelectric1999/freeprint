@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 #include <memory>
 #include <string>
 #include <vector>
@@ -42,7 +43,8 @@ static bool transferAll(libusb_device_handle *handle, uint8_t endpoint,
                         uint8_t *data, size_t length, bool input, std::string &error) {
     size_t offset = 0;
     while (offset < length) {
-        const int request = static_cast<int>(std::min<size_t>(length - offset, 0x4000));
+        const size_t chunkLimit = input ? 0x4000 : 0x1000;
+        const int request = static_cast<int>(std::min<size_t>(length - offset, chunkLimit));
         int actual = 0;
         const int rc = libusb_bulk_transfer(handle, endpoint, data + offset, request,
                                             &actual, kUsbTimeoutMs);
