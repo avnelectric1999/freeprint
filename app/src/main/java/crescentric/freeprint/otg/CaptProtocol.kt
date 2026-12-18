@@ -34,7 +34,7 @@ internal object CaptProtocol {
     const val JOB_SETUP = 0xE1A1
     const val GPIO = 0xE1A2
 
-    private const val REPLY_HEADER_SIZE = 6
+    private const val REPLY_HEADER_SIZE = 4
 
     data class Status(
         val flags0: Int,
