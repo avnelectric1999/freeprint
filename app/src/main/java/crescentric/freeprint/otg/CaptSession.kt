@@ -59,6 +59,93 @@ class CaptSession(fd: Int) : AutoCloseable {
         return "Timed out waiting for the Canon printer to become ready."
     }
 
+    private var sentCommands = 0
+
+    /** Configures the selected paper using the driver's SET_PARMS/HISCOA command sequence. */
+    fun beginPage(paper: crescentric.freeprint.otg.print.Paper): String? {
+        val pageParams = CaptProtocol.pageParameters(paper)
+            ?: return "This paper size is not yet enabled for the Canon LBP6000 driver."
+        var status = CaptProtocol.parseStatus(sendReceive(CaptProtocol.CHECK_STATUS))
+            ?: return "Could not read printer status before page setup: $error"
+        if (status.uninitialised) {
+            if (sendReceive(CaptProtocol.START_1) == null) return "CAPT_START_1 failed: $error"
+            if (sendReceive(CaptProtocol.START_2) == null) return "CAPT_START_2 failed: $error"
+            if (sendReceive(CaptProtocol.START_3) == null) return "CAPT_START_3 failed: $error"
+            waitReady()?.let { return it }
+            if (sendReceive(CaptProtocol.UPLOAD_2, CaptProtocol.uploadInitPayload()) == null)
+                return "CAPT_UPLOAD_2 failed: $error"
+            waitReady()?.let { return it }
+        }
+
+        val deadline = System.nanoTime() + 90_000_000_000L
+        while (status.bufferFull && System.nanoTime() < deadline) {
+            Thread.sleep(1000)
+            status = CaptProtocol.parseStatus(sendReceive(CaptProtocol.CHECK_STATUS))
+                ?: return "Could not read printer buffer status: $error"
+        }
+        if (status.bufferFull) return "Timed out waiting for the printer's CAPT buffer."
+
+        val payload = CaptProtocol.multiCommand(
+            CaptProtocol.SET_PARM_PAGE to pageParams,
+            CaptProtocol.SET_PARM_HISCOA to CaptProtocol.hiscoaParameters(),
+            CaptProtocol.SET_PARM_1 to byteArrayOf(),
+            CaptProtocol.SET_PARM_2 to byteArrayOf(),
+        )
+        return if (send(CaptProtocol.SET_PARMS, payload)) {
+            sentCommands = 0
+            null
+        } else "Could not send CAPT page parameters: $error"
+    }
+
+    /** Sends one compressed HiSCOA band using the LBP6000 driver's 0xFF00-byte command chunks. */
+    fun sendBand(compressed: ByteArray): String? {
+        var offset = 0
+        while (offset < compressed.size) {
+            val count = minOf(0xff00, compressed.size - offset)
+            val chunk = compressed.copyOfRange(offset, offset + count)
+            if (!send(CaptProtocol.PRINT_DATA, chunk)) return "CAPT_PRINT_DATA failed: $error"
+            offset += count
+            sentCommands++
+            if (sentCommands % 16 == 0) waitReady()?.let { return it }
+        }
+        return null
+    }
+
+    /** Sends PRINT_DATA_END, notifies the engine, fires the page, then waits for paper output. */
+    fun finishPage(): String? {
+        if (!send(CaptProtocol.PRINT_DATA_END)) return "CAPT_PRINT_DATA_END failed: $error"
+        var status: CaptProtocol.Status? = null
+        var deadline = System.nanoTime() + 180_000_000_000L
+        while (System.nanoTime() < deadline) {
+            status = CaptProtocol.parseStatus(sendReceive(CaptProtocol.CHECK_STATUS))
+                ?: return "Could not read CAPT page-received status: $error"
+            if (status.pageReceived == status.pageDecoding) break
+            Thread.sleep(1000)
+        }
+        if (status == null || status.pageReceived != status.pageDecoding)
+            return "Timed out waiting for the printer to receive the page."
+
+        val page = status.pageDecoding
+        if (sendReceive(CaptProtocol.JOB_SETUP, CaptProtocol.jobSetupPayload(2, jobId, page)) == null)
+            return "CAPT page notification failed: $error"
+        waitReady()?.let { return it }
+        val pageBytes = byteArrayOf(page.toByte(), (page ushr 8).toByte())
+        if (sendReceive(CaptProtocol.FIRE, pageBytes) == null) return "CAPT_FIRE failed: $error"
+        waitReady()?.let { return it }
+        if (sendReceive(CaptProtocol.JOB_SETUP, CaptProtocol.jobSetupPayload(6, jobId, page)) == null)
+            return "CAPT print notification failed: $error"
+
+        deadline = System.nanoTime() + 180_000_000_000L
+        while (System.nanoTime() < deadline) {
+            status = CaptProtocol.parseStatus(sendReceive(CaptProtocol.CHECK_STATUS))
+                ?: return "Could not read final page status: $error"
+            if (status.pageOut == status.pageDecoding) return null
+            if (status.noPaper && !status.printing) return "The printer ran out of paper before the page was output."
+            Thread.sleep(1000)
+        }
+        return "Timed out waiting for the printed page to exit the printer."
+    }
+
     /** Ends the CAPT job after all submitted pages have completed. */
     fun endJob(): String? {
         if (jobId < 0) return "No CAPT print job is active."
