@@ -177,6 +177,22 @@ class CaptSession(fd: Int) : AutoCloseable {
     fun sendReceive(command: Int, payload: ByteArray = byteArrayOf()): ByteArray? =
         if (isOpen) nativeSendReceive(handle, command, payload) else null
 
+    /** Best-effort CAPT cancellation sequence, matching the reference driver's cleanup path. */
+    fun cancelJob(): String? {
+        if (jobId < 0) return null
+        val status = CaptProtocol.parseStatus(sendReceive(CaptProtocol.CHECK_STATUS))
+            ?: return "Could not read printer status while cancelling: $error"
+        if (sendReceive(CaptProtocol.GPIO, ByteArray(12)) == null)
+            return "Could not reset the printer GPIO during cancellation: $error"
+        if (sendReceive(CaptProtocol.JOB_SETUP, CaptProtocol.jobSetupPayload(4, jobId, status.pageCompleted)) == null)
+            return "Could not notify the printer that the job was cancelled: $error"
+        val jobBytes = byteArrayOf(jobId.toByte(), (jobId ushr 8).toByte())
+        if (sendReceive(CaptProtocol.JOB_END, jobBytes) == null)
+            return "Could not close the cancelled CAPT job: $error"
+        jobId = -1
+        return null
+    }
+
     override fun close() {
         if (handle != 0L) nativeClose(handle)
         handle = 0L
