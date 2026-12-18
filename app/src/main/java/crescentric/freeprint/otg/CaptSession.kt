@@ -18,6 +18,34 @@ class CaptSession(fd: Int) : AutoCloseable {
 
     private var jobId: Int = -1
 
+    // Keep the last raw CHECK_STATUS response details so a malformed/short reply
+    // can be diagnosed on the phone without guessing at the printer protocol.
+    private var lastStatusDiagnostic: String = "No status request has been made."
+
+    private fun readStatus(): CaptProtocol.Status? {
+        val reply = sendReceive(CaptProtocol.CHECK_STATUS)
+        val parsed = CaptProtocol.parseStatus(reply)
+        lastStatusDiagnostic = when {
+            reply == null -> "No CAPT status reply; USB/native error: ${error.ifBlank { "no detail from USB layer" }}"
+            reply.size < 4 -> "CAPT status reply is only ${reply.size} bytes; raw=${reply.toHex(48)}"
+            CaptProtocol.u16(reply, 0) != CaptProtocol.CHECK_STATUS ->
+                "Unexpected reply command 0x${CaptProtocol.u16(reply, 0).toString(16).padStart(4, '0')}; " +
+                    "length=${reply.size}; raw=${reply.toHex(48)}"
+            reply.size < 44 ->
+                "Short CHECK_STATUS reply: ${reply.size} bytes, expected at least 44; raw=${reply.toHex(48)}"
+            parsed == null -> "CHECK_STATUS could not be decoded; length=${reply.size}; raw=${reply.toHex(48)}"
+            else -> ""
+        }
+        return parsed
+    }
+
+    private fun statusFailure(context: String): String =
+        if (lastStatusDiagnostic.isBlank()) context else "$context: $lastStatusDiagnostic"
+
+    private fun ByteArray.toHex(maxBytes: Int): String =
+        take(maxBytes).joinToString(" ") { "%02X".format(it.toInt() and 0xff) } +
+            if (size > maxBytes) " ..." else ""
+
     /**
      * Executes the documented LBP6000 job prologue: IDENT, START_0, JOB_BEGIN, GPIO init,
      * LBP6000_SETUP_0 and initial JOB_SETUP. Must run on a worker thread.
@@ -50,8 +78,8 @@ class CaptSession(fd: Int) : AutoCloseable {
     fun waitReady(timeoutSeconds: Int = 90): String? {
         val deadline = System.nanoTime() + timeoutSeconds * 1_000_000_000L
         while (System.nanoTime() < deadline) {
-            val status = CaptProtocol.parseStatus(sendReceive(CaptProtocol.CHECK_STATUS))
-                ?: return "Could not decode Canon CAPT printer status: $error"
+            val status = readStatus()
+                ?: return statusFailure("Could not decode Canon CAPT printer status")
             if (status.noPaper) return "The Canon printer reports that paper is missing."
             if (!status.busy) return null
             Thread.sleep(1000)
@@ -66,8 +94,8 @@ class CaptSession(fd: Int) : AutoCloseable {
     fun beginPage(paper: crescentric.freeprint.otg.print.Paper): String? {
         val pageParams = CaptProtocol.pageParameters(paper)
             ?: return "This paper size is not yet enabled for the Canon LBP6000 driver."
-        var status = CaptProtocol.parseStatus(sendReceive(CaptProtocol.CHECK_STATUS))
-            ?: return "Could not read printer status before page setup: $error"
+        var status = readStatus()
+            ?: return statusFailure("Could not read printer status before page setup")
         currentPageBaseline = status.pageDecoding
         if (status.uninitialised) {
             if (sendReceive(CaptProtocol.START_1) == null) return "CAPT_START_1 failed: $error"
@@ -82,8 +110,8 @@ class CaptSession(fd: Int) : AutoCloseable {
         val deadline = System.nanoTime() + 90_000_000_000L
         while (status.bufferFull && System.nanoTime() < deadline) {
             Thread.sleep(1000)
-            status = CaptProtocol.parseStatus(sendReceive(CaptProtocol.CHECK_STATUS))
-                ?: return "Could not read printer buffer status: $error"
+            status = readStatus()
+                ?: return statusFailure("Could not read printer buffer status")
         }
         if (status.bufferFull) return "Timed out waiting for the printer's CAPT buffer."
 
@@ -119,8 +147,8 @@ class CaptSession(fd: Int) : AutoCloseable {
         var status: CaptProtocol.Status? = null
         var deadline = System.nanoTime() + 180_000_000_000L
         while (System.nanoTime() < deadline) {
-            status = CaptProtocol.parseStatus(sendReceive(CaptProtocol.CHECK_STATUS))
-                ?: return "Could not read CAPT page-received status: $error"
+            status = readStatus()
+                ?: return statusFailure("Could not read CAPT page-received status")
             if (status.pageDecoding > currentPageBaseline && status.pageReceived == status.pageDecoding) break
             Thread.sleep(1000)
         }
@@ -139,8 +167,8 @@ class CaptSession(fd: Int) : AutoCloseable {
 
         deadline = System.nanoTime() + 180_000_000_000L
         while (System.nanoTime() < deadline) {
-            status = CaptProtocol.parseStatus(sendReceive(CaptProtocol.CHECK_STATUS))
-                ?: return "Could not read final page status: $error"
+            status = readStatus()
+                ?: return statusFailure("Could not read final page status")
             if (status.pageDecoding > currentPageBaseline && status.pageOut == status.pageDecoding) return null
             if (status.noPaper && !status.printing) return "The printer ran out of paper before the page was output."
             Thread.sleep(1000)
@@ -154,8 +182,8 @@ class CaptSession(fd: Int) : AutoCloseable {
         val deadline = System.nanoTime() + 180_000_000_000L
         var completed = -1
         while (System.nanoTime() < deadline) {
-            val status = CaptProtocol.parseStatus(sendReceive(CaptProtocol.CHECK_STATUS))
-                ?: return "Could not read final Canon printer status: $error"
+            val status = readStatus()
+                ?: return statusFailure("Could not read final Canon printer status")
             if (status.pageCompleted == status.pageDecoding) {
                 completed = status.pageCompleted
                 break
@@ -182,8 +210,8 @@ class CaptSession(fd: Int) : AutoCloseable {
     /** Best-effort CAPT cancellation sequence, matching the reference driver's cleanup path. */
     fun cancelJob(): String? {
         if (jobId < 0) return null
-        val status = CaptProtocol.parseStatus(sendReceive(CaptProtocol.CHECK_STATUS))
-            ?: return "Could not read printer status while cancelling: $error"
+        val status = readStatus()
+            ?: return statusFailure("Could not read printer status while cancelling")
         if (sendReceive(CaptProtocol.GPIO, ByteArray(12)) == null)
             return "Could not reset the printer GPIO during cancellation: $error"
         if (sendReceive(CaptProtocol.JOB_SETUP, CaptProtocol.jobSetupPayload(4, jobId, status.pageCompleted)) == null)
