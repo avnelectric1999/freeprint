@@ -94,6 +94,8 @@ object CaptRunner {
             }
             return session.endJob()
         } finally {
+            // If a transfer or status check failed mid-job, try to close the CAPT job cleanly.
+            session.cancelJob()
             composer.close()
             bitmap.recycle()
             turned?.recycle()
