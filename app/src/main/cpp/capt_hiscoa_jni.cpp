@@ -27,7 +27,7 @@ Java_crescentric_freeprint_otg_CaptCompressor_nativeCompress(
             static_cast<unsigned>(lineSize), static_cast<unsigned>(rows),
             last ? HISCOA_EOB_LAST : HISCOA_EOB_NORMAL,
             &hiscoa_default_params);
-    if (written == 0 || written > static_cast<size_t>(0xFF00)) return nullptr;
+    if (written == 0 || written > capacity) return nullptr;
 
     jbyteArray output = env->NewByteArray(static_cast<jsize>(written));
     if (output) env->SetByteArrayRegion(output, 0, static_cast<jsize>(written),
