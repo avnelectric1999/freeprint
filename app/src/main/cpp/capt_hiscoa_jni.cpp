@@ -6,7 +6,9 @@
 #include <jni.h>
 #include <cstdint>
 #include <vector>
+extern "C" {
 #include "hiscoa-compress.h"
+}
 
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_crescentric_freeprint_otg_CaptCompressor_nativeCompress(
