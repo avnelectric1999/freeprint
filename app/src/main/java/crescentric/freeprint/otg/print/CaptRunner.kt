@@ -32,7 +32,10 @@ object CaptRunner {
         val paper = options.paper
         if (paper.widthPt <= 0 || paper.widthPt > (paper.widthPx + 7) / 8)
             return "The selected paper dimensions are not valid for the CAPT raster."
-        session.beginJob()?.let { return it }
+        session.beginJob()?.let { error ->
+            session.cancelJob()
+            return error
+        }
 
         val bitmap = Bitmap.createBitmap(paper.widthPx, BAND_ROWS, Bitmap.Config.ARGB_8888)
         val turned = if (rotate180) Bitmap.createBitmap(paper.widthPx, BAND_ROWS, Bitmap.Config.ARGB_8888) else null
