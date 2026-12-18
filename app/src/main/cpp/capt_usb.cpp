@@ -9,6 +9,7 @@
 #include <jni.h>
 #include <android/log.h>
 #include <libusb.h>
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
