@@ -1,6 +1,7 @@
 package crescentric.freeprint.otg.print
 
 import android.hardware.usb.UsbDevice
+import crescentric.freeprint.otg.CaptSession
 import crescentric.freeprint.otg.JobState
 import crescentric.freeprint.otg.PrintSession
 import crescentric.freeprint.otg.UsbPrinter
@@ -16,6 +17,21 @@ object JobExecutor {
     ): JobState {
         val conn = usb.open(device) ?: return JobState.Failed("Could not open the printer.")
         try {
+            if (device.vendorId == 0x04a9 && device.productId == 0x271a) {
+                // Canon LBP6000B uses CAPT (USB printer protocol 2), not IPP-over-USB.
+                CaptSession(conn.fileDescriptor).use { session ->
+                    if (!session.isOpen)
+                        return JobState.Failed("Canon CAPT connection failed: " + session.error)
+                    when (val err = CaptRunner.run(
+                        source, options, session, copies, sheets, rotate180,
+                        cancelled, paused, progress,
+                    )) {
+                        null -> return JobState.Done("Sent to the Canon printer.")
+                        JobRunner.CANCELLED -> return JobState.Cancelled
+                        else -> return JobState.Failed(err)
+                    }
+                }
+            }
             if (QpdlPrinter.matches(device)) {
                 // A host-based Samsung laser: no IPP, the page language goes straight to the USB printer port.
                 val err = QpdlPrinter.open(conn, device).use { out ->

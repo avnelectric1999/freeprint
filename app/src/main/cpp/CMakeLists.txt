@@ -20,9 +20,9 @@ add_library(usb STATIC
 target_include_directories(usb PUBLIC ${LIBUSB_DIR}/libusb PRIVATE ${LIBUSB_DIR}/android)
 target_compile_options(usb PRIVATE -fvisibility=hidden -pthread -Wno-deprecated-declarations)
 
-add_library(freeprint_native SHARED ippusb.cpp print_session.cpp http_session.cpp)
+add_library(freeprint_native SHARED ippusb.cpp print_session.cpp http_session.cpp capt_usb.cpp capt_hiscoa_jni.cpp hiscoa-common.c hiscoa-compress.c)
 target_link_libraries(freeprint_native usb log)
 
-# The GNU build ID is a hash computed over the debug info before the library is stripped, so it differed with the build folder;
+# The GNU build ID is a hash computed over the debug info before the library was stripped, so it differed with the build folder;
 # leave it out (Android does not need it) and the same source gives the same library anywhere.
 target_link_options(freeprint_native PRIVATE -Wl,--build-id=none)
