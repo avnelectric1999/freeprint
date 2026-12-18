@@ -21,7 +21,7 @@ object JobExecutor {
                 // Canon LBP6000B uses CAPT (USB printer protocol 2), not IPP-over-USB.
                 CaptSession(conn.fileDescriptor).use { session ->
                     if (!session.isOpen)
-                        return JobState.Failed("Canon CAPT connection failed: " + session.error")
+                        return JobState.Failed("Canon CAPT connection failed: " + session.error)
                     when (val err = CaptRunner.run(
                         source, options, session, copies, sheets, rotate180,
                         cancelled, paused, progress,
