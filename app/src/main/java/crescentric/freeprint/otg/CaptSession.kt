@@ -60,6 +60,7 @@ class CaptSession(fd: Int) : AutoCloseable {
     }
 
     private var sentCommands = 0
+    private var currentPageBaseline = -1
 
     /** Configures the selected paper using the driver's SET_PARMS/HISCOA command sequence. */
     fun beginPage(paper: crescentric.freeprint.otg.print.Paper): String? {
@@ -67,6 +68,7 @@ class CaptSession(fd: Int) : AutoCloseable {
             ?: return "This paper size is not yet enabled for the Canon LBP6000 driver."
         var status = CaptProtocol.parseStatus(sendReceive(CaptProtocol.CHECK_STATUS))
             ?: return "Could not read printer status before page setup: $error"
+        currentPageBaseline = status.pageDecoding
         if (status.uninitialised) {
             if (sendReceive(CaptProtocol.START_1) == null) return "CAPT_START_1 failed: $error"
             if (sendReceive(CaptProtocol.START_2) == null) return "CAPT_START_2 failed: $error"
@@ -119,10 +121,10 @@ class CaptSession(fd: Int) : AutoCloseable {
         while (System.nanoTime() < deadline) {
             status = CaptProtocol.parseStatus(sendReceive(CaptProtocol.CHECK_STATUS))
                 ?: return "Could not read CAPT page-received status: $error"
-            if (status.pageReceived == status.pageDecoding) break
+            if (status.pageDecoding > currentPageBaseline && status.pageReceived == status.pageDecoding) break
             Thread.sleep(1000)
         }
-        if (status == null || status.pageReceived != status.pageDecoding)
+        if (status == null || status.pageDecoding <= currentPageBaseline || status.pageReceived != status.pageDecoding)
             return "Timed out waiting for the printer to receive the page."
 
         val page = status.pageDecoding
@@ -139,7 +141,7 @@ class CaptSession(fd: Int) : AutoCloseable {
         while (System.nanoTime() < deadline) {
             status = CaptProtocol.parseStatus(sendReceive(CaptProtocol.CHECK_STATUS))
                 ?: return "Could not read final page status: $error"
-            if (status.pageOut == status.pageDecoding) return null
+            if (status.pageDecoding > currentPageBaseline && status.pageOut == status.pageDecoding) return null
             if (status.noPaper && !status.printing) return "The printer ran out of paper before the page was output."
             Thread.sleep(1000)
         }
