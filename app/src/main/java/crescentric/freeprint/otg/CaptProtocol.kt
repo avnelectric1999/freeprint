@@ -62,7 +62,7 @@ internal object CaptProtocol {
             flags1 = word(8),
             flags2 = word(10),
             flags3 = word(12),
-            flags4 = word(20),
+            flags4 = word(24),
             pageDecoding = word(14),
             pagePrinting = word(16),
             pageOut = word(18),
